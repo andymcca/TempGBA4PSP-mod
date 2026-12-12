@@ -871,4 +871,25 @@
   // MSG_BROWSER_ALL_GAMES
   "--- Tutti i Giochi ---",
 
+  // MSG_ERR_SAVE_BATTERY
+  "Salvataggio fallito. Controlla Memory Stick.",
+
+  // MSG_ERR_SAVE_STATE
+  "Stato non salvato. Controlla Memory Stick.",
+
+  // MSG_ERR_INVALID_STATE
+  "ROM errata o stato danneggiato.",
+
+  // MSG_ERR_PROTECT_SAVE
+  "Caricamento fermato: backup fallito.",
+
+  // MSG_ERR_SAVE_UNDO
+  "Caricamento fermato: auto-save fallito.",
+
+  // MSG_ERR_RESTART_SAVE
+  "Riavvio fermato: salvataggio fallito.",
+
+  // MSG_ERR_SWITCH_SAVE
+  "Cambio ROM fermato: salvataggio fallito.",
+
 },

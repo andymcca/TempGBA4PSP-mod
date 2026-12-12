@@ -871,4 +871,25 @@
   // MSG_BROWSER_ALL_GAMES
   "--- すべてのゲーム ---",
 
+  // MSG_ERR_SAVE_BATTERY
+  "保存失敗。メモリースティックを確認。",
+
+  // MSG_ERR_SAVE_STATE
+  "ステート保存失敗。メモリースティックを確認。",
+
+  // MSG_ERR_INVALID_STATE
+  "ROMが違うかステートが破損。",
+
+  // MSG_ERR_PROTECT_SAVE
+  "読込中止。セーブのバックアップ失敗。",
+
+  // MSG_ERR_SAVE_UNDO
+  "読込中止。自動保存失敗。",
+
+  // MSG_ERR_RESTART_SAVE
+  "再起動中止。保存失敗。",
+
+  // MSG_ERR_SWITCH_SAVE
+  "ROM切替中止。保存失敗。",
+
 },

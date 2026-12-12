@@ -871,4 +871,25 @@
   // MSG_BROWSER_ALL_GAMES
   "--- All Games ---",
 
+  // MSG_ERR_SAVE_BATTERY
+  "Save failed. Check Memory Stick.",
+
+  // MSG_ERR_SAVE_STATE
+  "State save failed. Check Memory Stick.",
+
+  // MSG_ERR_INVALID_STATE
+  "Wrong ROM or damaged state.",
+
+  // MSG_ERR_PROTECT_SAVE
+  "Reload stopped: save backup failed.",
+
+  // MSG_ERR_SAVE_UNDO
+  "Reload stopped: auto save failed.",
+
+  // MSG_ERR_RESTART_SAVE
+  "Restart stopped: save failed.",
+
+  // MSG_ERR_SWITCH_SAVE
+  "ROM switch stopped: save failed.",
+
 },

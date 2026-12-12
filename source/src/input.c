@@ -430,7 +430,7 @@ void init_input_kernel(void)
 
 void input_read_savestate(SceUID savestate_file)
 {
-  INPUT_SAVESTATE_BODY(READ);
+  INPUT_SAVESTATE_BODY(READ_MEM);
 }
 
 void input_write_mem_savestate(SceUID savestate_file)

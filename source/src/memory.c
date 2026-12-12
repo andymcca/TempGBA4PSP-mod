@@ -286,12 +286,26 @@ char backup_id[16];
 static void load_backup_id(void);
 
 char backup_filename[MAX_FILE];
-static u32 save_backup(char *name);
+static u32 current_rom_id;
 
 static u32 encode_bcd(u8 value);
 
 #define SAVESTATE_SIZE  0x80000 // 512K Byte (524288 Byte)
-u8 *write_mem_ptr;
+static u8 *write_mem_ptr;
+const u8 *read_mem_ptr;
+static const u8 *write_mem_end;
+static int write_overflow;
+
+void write_state_bytes(const void *src, u32 size)
+{
+  if (size > (u32)(write_mem_end - write_mem_ptr))
+    write_overflow = 1;
+  else
+  {
+    memcpy(write_mem_ptr, src, size);
+    write_mem_ptr += size;
+  }
+}
 static void memory_write_mem_savestate(SceUID savestate_file);
 static void memory_read_savestate(SceUID savestate_file);
 
@@ -3058,148 +3072,270 @@ static void load_backup_id(void)
   }
 }
 
-s32 load_backup(char *name)
+/* PSP FAT can require a free destination name for rename. Keep the previous
+   file until the staged replacement is complete, including across restarts. */
+#define IO_NOT_FOUND ((s32)0x80010002)
+
+static int join_path(char *out, const char *left, const char *right)
 {
-  SceUID backup_file;
-  char backup_path[MAX_PATH];
-
-  memset(gamepak_backup, 0xFF, 1024 * 128);
-
-  sprintf(backup_path, "%s%s", dir_save, name);
-
-  FILE_OPEN(backup_file, backup_path, READ);
-
-  if (FILE_CHECK_VALID(backup_file))
-  {
-    u32 backup_size = file_length(backup_path);
-
-    FILE_READ(backup_file, gamepak_backup, backup_size);
-    FILE_CLOSE(backup_file);
-/*
-    if (backup_type != BACKUP_NONE)
-    {
-      switch (backup_size)
-      {
-        case 0x200:
-          eeprom_size = EEPROM_512_BYTE;
-          break;
-
-        case 0x2000:
-          eeprom_size = EEPROM_8_KBYTE;
-          break;
-      }
-    }
-    else*/
-    {
-      // The size might give away what kind of backup it is.
-      switch (backup_size)
-      {
-        case 0x200:
-          backup_type = BACKUP_EEPROM;
-          eeprom_size = EEPROM_512_BYTE;
-          break;
-
-        case 0x2000:
-          backup_type = BACKUP_EEPROM;
-          eeprom_size = EEPROM_8_KBYTE;
-          break;
-
-        case 0x8000:
-          backup_type = BACKUP_SRAM;
-          sram_size   = SRAM_SIZE_32KB;
-          break;
-
-        // Could be either flash or SRAM, go with flash
-        case 0x10000:
-          sram_size  = BACKUP_FLASH;
-          flash_size = FLASH_SIZE_64KB;
-          flash_device_id = FLASH_DEVICE_PANASONIC_64KB;
-          flash_manufacturer_id = FLASH_MANUFACTURER_PANASONIC;
-          break;
-
-        case 0x20000:
-          backup_type = BACKUP_FLASH;
-          flash_size  = FLASH_SIZE_128KB;
-          flash_device_id = FLASH_DEVICE_SANYO_128KB;
-          flash_manufacturer_id = FLASH_MANUFACTURER_SANYO;
-          break;
-      }
-	}
-
-    return 0;
-  }
-
-    return -1;
+  int n = snprintf(out, MAX_PATH, "%s%s", left, right);
+  return n >= 0 && n < MAX_PATH ? 0 : -1;
 }
 
-static u32 save_backup(char *name)
+static int file_status(const char *path, SceIoStat *info)
 {
-  SceUID backup_file;
-  char backup_path[MAX_PATH];
+  int rc = sceIoGetstat(path, info);
+  return rc >= 0 ? 1 : rc == IO_NOT_FOUND ? 0 : -1;
+}
 
-  u32 backup_size = 0;
+static int recover_file(const char *path)
+{
+  char previous[MAX_PATH];
+  SceIoStat info;
+  int present = file_status(path, &info);
+  if (present != 0)
+    return present > 0 && FIO_S_ISREG(info.st_mode) ? 0 : -1;
+  if (join_path(previous, path, ".prev") < 0)
+    return -1;
+  present = file_status(previous, &info);
+  if (present <= 0)
+    return present;
+  return sceIoRename(previous, path);
+}
 
-  if (backup_type != BACKUP_NONE)
+static int read_exact(const char *path, u8 *dest, u32 size)
+{
+  SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+  if (fd < 0)
+    return -1;
+  int count = sceIoRead(fd, dest, size);
+  int closed = sceIoClose(fd);
+  return count == (int)size && closed >= 0 ? 0 : -1;
+}
+
+static int matches_file(const char *path, const u8 *data, u32 size)
+{
+  u8 chunk[4096];
+  SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+  if (fd < 0)
+    return 0;
+  u32 pos = 0;
+  while (pos < size)
   {
-    sprintf(backup_path, "%s%s", dir_save, name);
-
-    scePowerLock(0);
-
-    FILE_OPEN(backup_file, backup_path, WRITE);
-
-    if (FILE_CHECK_VALID(backup_file))
-    {
-      switch (backup_type)
-      {
-        case BACKUP_SRAM:
-          backup_size = sram_size;
-          break;
-
-        case BACKUP_FLASH:
-          backup_size = flash_size;
-          break;
-
-        case BACKUP_EEPROM:
-          backup_size = eeprom_size;
-          break;
-
-        default:
-        case BACKUP_NONE:
-          backup_size = 0x8000;
-          break;
-      }
-
-      FILE_WRITE(backup_file, gamepak_backup, backup_size);
-      FILE_CLOSE(backup_file);
-    }
-
-    scePowerUnlock(0);
+    u32 n = size - pos < sizeof(chunk) ? size - pos : sizeof(chunk);
+    if (sceIoRead(fd, chunk, n) != (int)n || memcmp(chunk, data + pos, n) != 0)
+      break;
+    pos += n;
   }
+  int complete = pos == size && sceIoRead(fd, chunk, 1) == 0;
+  return sceIoClose(fd) >= 0 && complete;
+}
 
-  return backup_size;
+static int stage_file(const char *temp, const u8 *data, u32 size)
+{
+  SceUID fd = sceIoOpen(temp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+  if (fd < 0)
+    return -1;
+  int count = sceIoWrite(fd, data, size);
+  int closed = sceIoClose(fd);
+  return count == (int)size && closed >= 0 && matches_file(temp, data, size) ? 0 : -1;
+}
+
+static int write_protected_file(const char *path, const u8 *data, u32 size)
+{
+  char temp[MAX_PATH], previous[MAX_PATH];
+  SceIoStat info;
+  if (join_path(temp, path, ".tmp") < 0 || join_path(previous, path, ".prev") < 0 ||
+      recover_file(path) < 0 || stage_file(temp, data, size) < 0)
+    return -1;
+  int present = file_status(path, &info);
+  if (present < 0)
+    return -1;
+  if (present)
+  {
+    int rc = sceIoRemove(previous);
+    if ((rc < 0 && rc != IO_NOT_FOUND) || sceIoRename(path, previous) < 0)
+      return -1;
+  }
+  if (sceIoRename(temp, path) < 0)
+  {
+    recover_file(path);
+    return -1;
+  }
+  return 0;
+}
+
+static int ensure_directory(const char *path)
+{
+  SceIoStat info;
+  if (sceIoMkdir(path, 0777) >= 0)
+    return 0;
+  return file_status(path, &info) == 1 && FIO_S_ISDIR(info.st_mode) ? 0 : -1;
+}
+
+/* Each distinct pre-load save stays available even after many reloads. */
+static int archive_battery(const u8 *data, u32 size)
+{
+  char folder[MAX_PATH], game[MAX_PATH], path[MAX_PATH], temp[MAX_PATH];
+  SceIoStat info;
+  if (join_path(folder, dir_save, "reload-backups") < 0 || ensure_directory(folder) < 0)
+    return -1;
+  int n = snprintf(game, sizeof(game), "%s/%s", folder, backup_filename);
+  if (n < 0 || n >= (int)sizeof(game) || ensure_directory(game) < 0)
+    return -1;
+  n = snprintf(path, sizeof(path), "%s/%08lX.sav", game, (unsigned long)crc32(0, data, size));
+  if (n < 0 || n >= (int)sizeof(path))
+    return -1;
+  int present = file_status(path, &info);
+  if (present > 0)
+    return matches_file(path, data, size) ? 0 : -1;
+  if (present < 0 || join_path(temp, game, "/pending.tmp") < 0 ||
+      stage_file(temp, data, size) < 0)
+    return -1;
+  return sceIoRename(temp, path);
+}
+
+static u32 battery_size(void)
+{
+  if (backup_type == BACKUP_SRAM && (sram_size == SRAM_SIZE_32KB || sram_size == SRAM_SIZE_64KB))
+    return sram_size;
+  if (backup_type == BACKUP_FLASH && (flash_size == FLASH_SIZE_64KB || flash_size == FLASH_SIZE_128KB))
+    return flash_size;
+  if (backup_type == BACKUP_EEPROM && (eeprom_size == EEPROM_512_BYTE || eeprom_size == EEPROM_8_KBYTE))
+    return eeprom_size;
+  return 0;
+}
+
+static int protect_before_state_load(void)
+{
+  char path[MAX_PATH];
+  SceIoStat info;
+  if (join_path(path, dir_save, backup_filename) < 0 || recover_file(path) < 0)
+    return -1;
+  int present = file_status(path, &info);
+  if (present < 0)
+    return -1;
+  if (present)
+  {
+    if (info.st_size <= 0 || info.st_size > sizeof(gamepak_backup))
+      return -1;
+    u32 size = (u32)info.st_size;
+    u8 *data = malloc(size);
+    if (!data)
+      return -1;
+    int rc = read_exact(path, data, size);
+    if (rc == 0)
+      rc = archive_battery(data, size);
+    free(data);
+    if (rc < 0)
+      return -1;
+  }
+  if (backup_update != WRITE_BACKUP_DELAY + 1)
+  {
+    u32 size = battery_size();
+    if (!size || archive_battery(gamepak_backup, size) < 0 ||
+        update_backup_immediately() < 0)
+      return -1;
+  }
+  return 0;
+}
+
+static int state_loaded;
+
+s32 load_backup(char *name)
+{
+  char path[MAX_PATH];
+  SceIoStat info;
+  if (join_path(path, dir_save, name) < 0 || recover_file(path) < 0)
+    return -1;
+  int present = file_status(path, &info);
+  if (present < 0 || (present && (info.st_size <= 0 || info.st_size > sizeof(gamepak_backup))))
+    return -1;
+  u32 size = present ? (u32)info.st_size : 0;
+  if (present)
+  {
+    u8 *data = malloc(size);
+    if (!data)
+      return -1;
+    int rc = read_exact(path, data, size);
+    if (rc == 0)
+      memcpy(gamepak_backup, data, size);
+    free(data);
+    if (rc < 0)
+      return -1;
+  }
+  memset(gamepak_backup + size, 0xFF, sizeof(gamepak_backup) - size);
+  load_backup_id();
+  switch (size)
+  {
+    case 0x200:
+    case 0x2000:
+      backup_type = BACKUP_EEPROM;
+      eeprom_size = size;
+      break;
+    case 0x8000:
+      backup_type = BACKUP_SRAM;
+      sram_size = size;
+      break;
+    case 0x10000:
+      if (backup_type == BACKUP_SRAM)
+        sram_size = SRAM_SIZE_64KB;
+      else
+      {
+        backup_type = BACKUP_FLASH;
+        flash_size = FLASH_SIZE_64KB;
+        flash_device_id = FLASH_DEVICE_PANASONIC_64KB;
+        flash_manufacturer_id = FLASH_MANUFACTURER_PANASONIC;
+      }
+      break;
+    case 0x20000:
+      backup_type = BACKUP_FLASH;
+      flash_size = FLASH_SIZE_128KB;
+      flash_device_id = FLASH_DEVICE_SANYO_128KB;
+      flash_manufacturer_id = FLASH_MANUFACTURER_SANYO;
+      break;
+  }
+  backup_update = WRITE_BACKUP_DELAY + 1;
+  state_loaded = 0;
+  return 0;
+}
+
+s32 update_backup_immediately(void)
+{
+  char path[MAX_PATH];
+  if (backup_update == WRITE_BACKUP_DELAY + 1)
+    return 0;
+  backup_update = WRITE_BACKUP_DELAY;
+  u32 size = battery_size();
+  if (!size || join_path(path, dir_save, backup_filename) < 0)
+    return -1;
+  scePowerLock(0);
+  int rc = write_protected_file(path, gamepak_backup, size);
+  scePowerUnlock(0);
+  backup_update = rc < 0 ? WRITE_BACKUP_DELAY : WRITE_BACKUP_DELAY + 1;
+  return rc;
 }
 
 void update_backup(void)
 {
-  if (backup_update != (WRITE_BACKUP_DELAY + 1))
-    backup_update--;
-
-  if (backup_update == 0)
+  static int warned;
+  if (backup_update == WRITE_BACKUP_DELAY + 1 || --backup_update > 0)
+    return;
+  if (update_backup_immediately() == 0)
+    warned = 0;
+  else if (!warned)
   {
-    save_backup(backup_filename);
-    backup_update = WRITE_BACKUP_DELAY + 1;
+    warned = 1;
+    error_msg(MSG[MSG_ERR_SAVE_BATTERY], CONFIRMATION_CONT);
   }
 }
 
-void update_backup_immediately(void)
+s32 prepare_game_restart(void)
 {
-  if (backup_update != (WRITE_BACKUP_DELAY + 1))
-  {
-    save_backup(backup_filename);
-    backup_update = WRITE_BACKUP_DELAY + 1;
-  }
+  if (update_backup_immediately() < 0)
+    return -1;
+  return state_loaded ? load_backup(backup_filename) : 0;
 }
-
 
 static s32 filename_contains_string(const char *filename, const char *value)
 {
@@ -3548,6 +3684,7 @@ s32 load_gamepak(char *name)
 
   if (file_size > 0)
   {
+    current_rom_id = crc32(0, gamepak_rom, 0xC0) ^ (u32)file_size;
     gamepak_size = (file_size + 0x7FFF) & ~0x7FFF;
 
     char *p = strrchr(name, '/');
@@ -3570,9 +3707,9 @@ s32 load_gamepak(char *name)
     load_game_config(game_title, game_code, maker_code);
     load_game_config_file();
 
-	load_backup_id();
     change_ext(gamepak_filename, backup_filename, ".sav");
-    load_backup(backup_filename);
+    if (load_backup(backup_filename) < 0)
+      file_size = -1;
 
     change_ext(gamepak_filename, cheats_filename, ".cht");
     add_cheats(cheats_filename);
@@ -3612,186 +3749,183 @@ s32 load_bios(char *name)
   sound_##type##_savestate(savestate_file);                                   \
   video_##type##_savestate(savestate_file);                                   \
 
-u32 load_state(char *savestate_filename)
+/* Legacy readers ignore everything after core. The core marker distinguishes
+   a truncated new file from a complete legacy one of exactly 512 KiB. */
+typedef struct
 {
-  SceUID savestate_file;
-  char savestate_path[MAX_PATH];
-  char confirm_text[64];
-  u32 prev_sound_pause = sound_pause;
-  u32 result = 0;
+  u8 core[SAVESTATE_SIZE];
+  u8 cartridge[sizeof(gamepak_backup)];
+  u8 magic[8];
+  u32 rom_id;
+  u32 checksum;
+} StateImage;
 
+static const u8 state_magic[8] = {'T','G','B','A','S','V','0','2'};
+static const u8 *core_marker(const StateImage *image)
+{
+  return image->core + sizeof(image->core) - sizeof(state_magic);
+}
+
+static u32 state_checksum(const StateImage *image)
+{
+  return crc32(0, (const Bytef *)image, sizeof(*image) - sizeof(image->checksum));
+}
+
+static int confirm_slot(const char *manual, const char *automatic)
+{
+  char text[96];
+  u32 paused = sound_pause;
   if (savestate_slot == 10)
-    sprintf(confirm_text, MSG[MSG_LOAD_STATE_AUTO]);
+    snprintf(text, sizeof(text), "%s", automatic);
   else
-    sprintf(confirm_text, MSG[MSG_LOAD_STATE_NO], (int)savestate_slot);
+    snprintf(text, sizeof(text), manual, (int)savestate_slot);
   sound_pause = 1;
-  if (yesno_dialog(confirm_text) != 0)
+  int confirmed = yesno_dialog(text) == 0;
+  sound_pause = paused;
+  return confirmed;
+}
+
+u32 load_state(char *name)
+{
+  return load_state_checked(name, 1, 0);
+}
+
+static StateImage *read_state_image(char *name, int check_rom, int *modern)
+{
+  char path[MAX_PATH];
+  SceIoStat info;
+  if (join_path(path, dir_state, name) < 0 || recover_file(path) < 0 ||
+      file_status(path, &info) != 1 ||
+      (info.st_size != SAVESTATE_SIZE && info.st_size != sizeof(StateImage)))
+    return NULL;
+  StateImage *image = malloc(sizeof(*image));
+  if (!image)
+    return NULL;
+  *modern = info.st_size == sizeof(*image);
+  if (read_exact(path, (u8 *)image, (u32)info.st_size) == 0)
   {
-    sound_pause = prev_sound_pause;
+    int marked = memcmp(core_marker(image), state_magic, sizeof(state_magic)) == 0;
+    if (*modern && marked && !memcmp(image->magic, state_magic, sizeof(state_magic)) &&
+        (!check_rom || image->rom_id == current_rom_id) && image->checksum == state_checksum(image))
+      return image;
+    if (!*modern && !marked)
+    {
+      /* Older writers had no checksum. Reject impossible ARM7 CPU modes. */
+      u32 cpsr;
+      memcpy(&cpsr, image->core + GBA_SCREEN_SIZE + sizeof(u64) + REG_CPSR * sizeof(u32), sizeof(cpsr));
+      switch (cpsr & 31)
+      {
+        case 0x10: case 0x11: case 0x12: case 0x13: case 0x17: case 0x1B: case 0x1F:
+          return image;
+      }
+    }
+  }
+  free(image);
+  return NULL;
+}
+
+/* The file browser may switch ROMs or update the auto slot before loading. */
+int check_state_file(char *name, int same_rom)
+{
+  int modern;
+  StateImage *image = read_state_image(name, same_rom, &modern);
+  if (!image)
     return 0;
-  }
-  sound_pause = prev_sound_pause;
-
-  sprintf(savestate_path, "%s%s", dir_state, savestate_filename);
-
-  scePowerLock(0);
-
-  FILE_OPEN(savestate_file, savestate_path, READ);
-
-  if (FILE_CHECK_VALID(savestate_file))
-  {
-    FILE_SEEK(savestate_file, GBA_SCREEN_SIZE + sizeof(u64), SEEK_SET);
-
-    SAVESTATE_BLOCK(read);
-    FILE_CLOSE(savestate_file);
-
-    clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_LOADING_STATE);
-    clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_LOADING_STATE);
-    clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_LOADING_STATE);
-
-    oam_update = 1;
-    palette_update = 1;
-    memset(vram_dirty, 1, sizeof(vram_dirty));
-    gbc_sound_update = 1;
-    reg[CHANGED_PC_STATUS] = 1;
-    result = 1;
-  }
-
-  scePowerUnlock(0);
-  return result;
+  free(image);
+  return 1;
 }
 
-u32 load_state_silent(char *savestate_filename)
+u32 load_state_checked(char *name, int ask, int make_undo)
 {
-  SceUID savestate_file;
-  char savestate_path[MAX_PATH];
-  u32 prev_sound_pause = sound_pause;
-  u32 result = 0;
-
-  sound_pause = 1;
-
-  sprintf(savestate_path, "%s%s", dir_state, savestate_filename);
-
-  scePowerLock(0);
-
-  FILE_OPEN(savestate_file, savestate_path, READ);
-
-  if (FILE_CHECK_VALID(savestate_file))
-  {
-    FILE_SEEK(savestate_file, GBA_SCREEN_SIZE + sizeof(u64), SEEK_SET);
-
-    SAVESTATE_BLOCK(read);
-    FILE_CLOSE(savestate_file);
-
-    clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_LOADING_STATE);
-    clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_LOADING_STATE);
-    clear_metadata_area(METADATA_AREA_VRAM,  CLEAR_REASON_LOADING_STATE);
-
-    oam_update = 1;
-    palette_update = 1;
-    memset(vram_dirty, 1, sizeof(vram_dirty));
-    gbc_sound_update = 1;
-    reg[CHANGED_PC_STATUS] = 1;
-    result = 1;
-  }
-
-  scePowerUnlock(0);
-  sound_pause = prev_sound_pause;
-  return result;
-}
-
-u32 save_state(char *savestate_filename, u16 *screen_capture)
-{
-  SceUID savestate_file;
-  char savestate_path[MAX_PATH];
-  char confirm_text[64];
-  u32 prev_sound_pause = sound_pause;
-  u32 result = 0;
-  u8 *savestate_write_buffer;
-
-  if (savestate_slot == 10)
-    sprintf(confirm_text, MSG[MSG_SAVE_STATE_AUTO]);
-  else
-    sprintf(confirm_text, MSG[MSG_SAVE_STATE_NO], (int)savestate_slot);
-  sound_pause = 1;
-  if (yesno_dialog(confirm_text) != 0)
-  {
-    sound_pause = prev_sound_pause;
+  if (ask && !confirm_slot(MSG[MSG_LOAD_STATE_NO], MSG[MSG_LOAD_STATE_AUTO]))
     return 0;
-  }
-  sound_pause = prev_sound_pause;
-
-  sprintf(savestate_path, "%s%s", dir_state, savestate_filename);
-
-  savestate_write_buffer = (u8 *)safe_malloc(SAVESTATE_SIZE);
-  memset(savestate_write_buffer, 0, SAVESTATE_SIZE);
-
-  write_mem_ptr = savestate_write_buffer;
-
-  scePowerLock(0);
-
-  FILE_OPEN(savestate_file, savestate_path, WRITE);
-
-  if (FILE_CHECK_VALID(savestate_file))
-  {
-    FILE_WRITE_MEM(savestate_file, screen_capture, GBA_SCREEN_SIZE);
-
-    u64 current_time = ticker();
-    FILE_WRITE_MEM_VARIABLE(savestate_file, current_time);
-
-    SAVESTATE_BLOCK(write_mem);
-    FILE_WRITE(savestate_file, savestate_write_buffer, SAVESTATE_SIZE);
-    FILE_CLOSE(savestate_file);
-    result = 1;
-  }
-
-  scePowerUnlock(0);
-
-  free(savestate_write_buffer);
-  return result;
-}
-
-u32 save_state_silent(char *savestate_filename, u16 *screen_capture)
-{
-  SceUID savestate_file;
-  char savestate_path[MAX_PATH];
-  u32 prev_sound_pause = sound_pause;
-  u32 result = 0;
-  u8 *savestate_write_buffer;
-
+  u32 paused = sound_pause;
   sound_pause = 1;
-
-  sprintf(savestate_path, "%s%s", dir_state, savestate_filename);
-
-  savestate_write_buffer = (u8 *)safe_malloc(SAVESTATE_SIZE);
-  memset(savestate_write_buffer, 0, SAVESTATE_SIZE);
-
-  write_mem_ptr = savestate_write_buffer;
-
   scePowerLock(0);
-
-  FILE_OPEN(savestate_file, savestate_path, WRITE);
-
-  if (FILE_CHECK_VALID(savestate_file))
+  int modern;
+  const char *error = MSG[MSG_ERR_INVALID_STATE];
+  StateImage *image = read_state_image(name, 1, &modern);
+  if (!image)
+    goto done;
+  if (protect_before_state_load() < 0)
   {
-    FILE_WRITE_MEM(savestate_file, screen_capture, GBA_SCREEN_SIZE);
-
-    u64 current_time = ticker();
-    FILE_WRITE_MEM_VARIABLE(savestate_file, current_time);
-
-    SAVESTATE_BLOCK(write_mem);
-    FILE_WRITE(savestate_file, savestate_write_buffer, SAVESTATE_SIZE);
-    FILE_CLOSE(savestate_file);
-    result = 1;
+    error = MSG[MSG_ERR_PROTECT_SAVE];
+    goto done;
   }
-
+  if (make_undo && !save_undo_state())
+  {
+    error = MSG[MSG_ERR_SAVE_UNDO];
+    goto done;
+  }
+  const int savestate_file = -1; /* Serialization macros read from the validated buffer. */
+  read_mem_ptr = image->core + GBA_SCREEN_SIZE + sizeof(u64);
+  SAVESTATE_BLOCK(read);
+  read_mem_ptr = NULL;
+  if (modern)
+    memcpy(gamepak_backup, image->cartridge, sizeof(gamepak_backup));
+  state_loaded = 1;
+  clear_metadata_area(METADATA_AREA_EWRAM, CLEAR_REASON_LOADING_STATE);
+  clear_metadata_area(METADATA_AREA_IWRAM, CLEAR_REASON_LOADING_STATE);
+  clear_metadata_area(METADATA_AREA_VRAM, CLEAR_REASON_LOADING_STATE);
+  oam_update = palette_update = gbc_sound_update = 1;
+  memset(vram_dirty, 1, sizeof(vram_dirty));
+  reg[CHANGED_PC_STATUS] = 1;
+  error = NULL;
+done:
+  free(image);
   scePowerUnlock(0);
-
-  free(savestate_write_buffer);
-  sound_pause = prev_sound_pause;
-  return result;
+  if (error)
+    error_msg(error, CONFIRMATION_CONT);
+  sound_pause = paused;
+  return error == NULL;
 }
 
+u32 save_state_silent(char *name, u16 *screen)
+{
+  char path[MAX_PATH];
+  if (join_path(path, dir_state, name) < 0)
+    return 0;
+  StateImage *image = calloc(1, sizeof(*image));
+  if (!image)
+    return 0;
+  u32 paused = sound_pause;
+  sound_pause = 1;
+  scePowerLock(0);
+  const int savestate_file = -1;
+  write_mem_ptr = image->core;
+  write_mem_end = core_marker(image);
+  write_overflow = 0;
+  FILE_WRITE_MEM(savestate_file, screen, GBA_SCREEN_SIZE);
+  u64 now = ticker();
+  FILE_WRITE_MEM_VARIABLE(savestate_file, now);
+  SAVESTATE_BLOCK(write_mem);
+  int ok = 0;
+  if (!write_overflow)
+  {
+    memcpy(image->core + SAVESTATE_SIZE - sizeof(state_magic), state_magic, sizeof(state_magic));
+    memcpy(image->cartridge, gamepak_backup, sizeof(gamepak_backup));
+    memcpy(image->magic, state_magic, sizeof(state_magic));
+    image->rom_id = current_rom_id;
+    image->checksum = state_checksum(image);
+    ok = write_protected_file(path, (const u8 *)image, sizeof(*image)) == 0;
+  }
+  write_mem_ptr = NULL;
+  write_mem_end = NULL;
+  scePowerUnlock(0);
+  sound_pause = paused;
+  free(image);
+  return ok;
+}
+
+u32 save_state(char *name, u16 *screen)
+{
+  if (!confirm_slot(MSG[MSG_SAVE_STATE_NO], MSG[MSG_SAVE_STATE_AUTO]))
+    return 0;
+  if (save_state_silent(name, screen))
+    return 1;
+  error_msg(MSG[MSG_ERR_SAVE_STATE], CONFIRMATION_CONT);
+  return 0;
+}
 
 #define MEMORY_SAVESTATE_BODY(type)                                           \
 {                                                                             \
@@ -3834,7 +3968,7 @@ u32 save_state_silent(char *savestate_filename, u16 *screen_capture)
 
 static void memory_read_savestate(SceUID savestate_file)
 {
-  MEMORY_SAVESTATE_BODY(READ);
+  MEMORY_SAVESTATE_BODY(READ_MEM);
 }
 
 static void memory_write_mem_savestate(SceUID savestate_file)

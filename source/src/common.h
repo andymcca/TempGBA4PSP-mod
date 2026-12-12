@@ -80,11 +80,15 @@
 #define FILE_SEEK(filename_tag, offset, type)                                 \
   sceIoLseek(filename_tag, offset, PSP_##type)                                \
 
-#define FILE_WRITE_MEM(filename_tag, buffer, size)                            \
-{                                                                             \
-  memcpy(write_mem_ptr, buffer, size);                                        \
-  write_mem_ptr += (size);                                                    \
-}                                                                             \
+#define FILE_WRITE_MEM(fd, data, size) write_state_bytes((data), (size))
+
+/* State reads consume the completely loaded and validated fixed-layout core. */
+#define FILE_READ_MEM(fd, dest, size) do { \
+  memcpy((dest), read_mem_ptr, (size)); \
+  read_mem_ptr += (size); \
+} while (0)
+#define FILE_READ_MEM_VARIABLE(fd, v) FILE_READ_MEM(fd, &(v), sizeof(v))
+#define FILE_READ_MEM_ARRAY(fd, v)    FILE_READ_MEM(fd, (v), sizeof(v))
 
 // These must be variables, not constants.
 

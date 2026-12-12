@@ -1270,7 +1270,7 @@ void sound_read_savestate(SceUID savestate_file)
 
   memset(sound_buffer, 0, sizeof(sound_buffer));
 
-  SOUND_SAVESTATE_BODY(READ);
+  SOUND_SAVESTATE_BODY(READ_MEM);
 
   for (i = 0; i < 4; i++)
     gbc_sound_channel[i].sample_data = square_pattern_duty[2];
