@@ -127,7 +127,7 @@ void *safe_malloc(size_t size);
 void main_write_mem_savestate(SceUID savestate_file);
 void main_read_savestate(SceUID savestate_file);
 
-u32 load_state_silent(char *savestate_filename);
+u32 load_state_checked(char *name, int ask, int make_undo);
 u32 save_state_silent(char *savestate_filename, u16 *screen_capture);
 
 void auto_savestate_sleep(void);

@@ -872,4 +872,25 @@
   // MSG_BROWSER_ALL_GAMES
   "--- 所有遊戲 ---",
 
+  // MSG_ERR_SAVE_BATTERY
+  "儲存失敗，請檢查記憶卡。",
+
+  // MSG_ERR_SAVE_STATE
+  "狀態儲存失敗，請檢查記憶卡。",
+
+  // MSG_ERR_INVALID_STATE
+  "ROM錯誤或狀態檔案損壞。",
+
+  // MSG_ERR_PROTECT_SAVE
+  "讀取取消，存檔備份失敗。",
+
+  // MSG_ERR_SAVE_UNDO
+  "讀取取消，自動儲存失敗。",
+
+  // MSG_ERR_RESTART_SAVE
+  "重新啟動取消，儲存失敗。",
+
+  // MSG_ERR_SWITCH_SAVE
+  "切換ROM取消，儲存失敗。",
+
 },

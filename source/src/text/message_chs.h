@@ -871,4 +871,25 @@
   // MSG_BROWSER_ALL_GAMES
   "--- 所有游戏 ---",
 
+  // MSG_ERR_SAVE_BATTERY
+  "保存失败，请检查记忆棒。",
+
+  // MSG_ERR_SAVE_STATE
+  "状态保存失败，请检查记忆棒。",
+
+  // MSG_ERR_INVALID_STATE
+  "ROM错误或状态文件损坏。",
+
+  // MSG_ERR_PROTECT_SAVE
+  "读取取消，存档备份失败。",
+
+  // MSG_ERR_SAVE_UNDO
+  "读取取消，自动保存失败。",
+
+  // MSG_ERR_RESTART_SAVE
+  "重启取消，保存失败。",
+
+  // MSG_ERR_SWITCH_SAVE
+  "切换ROM取消，保存失败。",
+
 },

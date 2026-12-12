@@ -2662,7 +2662,7 @@ void update_scanline(void)
 
 void video_read_savestate(SceUID savestate_file)
 {
-  VIDEO_SAVESTATE_BODY(READ);
+  VIDEO_SAVESTATE_BODY(READ_MEM);
 }
 
 void video_write_mem_savestate(SceUID savestate_file)

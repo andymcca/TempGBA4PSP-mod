@@ -45,6 +45,7 @@ u32 menu(void);
 extern u32 savestate_slot;
 
 u32 action_loadstate(void);
+u32 save_undo_state(void);
 u32 action_savestate(void);
 void maybe_load_auto_savestate(void);
 

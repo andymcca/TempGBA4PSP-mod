@@ -1388,7 +1388,7 @@ void *safe_malloc(size_t size)
 
 void main_read_savestate(SceUID savestate_file)
 {
-  MAIN_SAVESTATE_BODY(READ);
+  MAIN_SAVESTATE_BODY(READ_MEM);
 }
 
 void main_write_mem_savestate(SceUID savestate_file)

@@ -2668,26 +2668,25 @@ static void get_savestate_info(char *filename, u16 *snapshot, char *timestamp)
 
   FILE_OPEN(savestate_file, savestate_path, READ);
 
+  u64 savestate_tick_utc = 0, savestate_tick_local = 0;
+  ScePspDateTime savestate_time = { 0 };
+  int readable = 0;
   if (FILE_CHECK_VALID(savestate_file))
   {
-    u64 savestate_tick_utc;
-    u64 savestate_tick_local;
-
-    ScePspDateTime savestate_time = { 0 };
-
-    if (snapshot != NULL)
-      FILE_READ(savestate_file, snapshot, GBA_SCREEN_SIZE);
-    else
-      FILE_SEEK(savestate_file, GBA_SCREEN_SIZE, SEEK_SET);
-
-    FILE_READ_VARIABLE(savestate_file, savestate_tick_utc);
-
+    readable = snapshot != NULL
+      ? FILE_READ(savestate_file, snapshot, GBA_SCREEN_SIZE) == GBA_SCREEN_SIZE
+      : FILE_SEEK(savestate_file, GBA_SCREEN_SIZE, SEEK_SET) == GBA_SCREEN_SIZE;
+    readable = readable && FILE_READ_VARIABLE(savestate_file, savestate_tick_utc) == sizeof(savestate_tick_utc);
     FILE_CLOSE(savestate_file);
-
+  }
+  if (readable)
+  {
     sceRtcConvertUtcToLocalTime(&savestate_tick_utc, &savestate_tick_local);
     sceRtcSetTick(&savestate_time, &savestate_tick_local);
     int day_of_week = sceRtcGetDayOfWeek(savestate_time.year, savestate_time.month, savestate_time.day);
 
+    if ((unsigned)day_of_week > 6)
+      day_of_week = 7;
     get_timestamp_string(timestamp, MSG_STATE_MENU_DATE_FMT_0, &savestate_time, day_of_week);
   }
   else
@@ -2723,17 +2722,10 @@ void auto_savestate_sleep(void)
     action_savestate_slot(10);
 }
 
-static u32 savestate_file_exists(u32 slot)
+u32 save_undo_state(void)
 {
-    char savestate_filename[MAX_FILE];
-    char savestate_path[MAX_PATH];
-    SceIoStat stat;
-
-    get_savestate_filename(slot, savestate_filename);
-    snprintf(savestate_path, sizeof(savestate_path), "%s%s", dir_state, savestate_filename);
-    return (sceIoGetstat(savestate_path, &stat) >= 0);
+  return action_savestate_slot(10);
 }
-
 
 u32 action_loadstate(void)
 {
@@ -2783,7 +2775,7 @@ static u32 action_loadstate_slot(u32 slot)
 
   savestate_slot = slot;
   get_savestate_filename(savestate_slot, savestate_filename);
-  result = load_state_silent(savestate_filename);
+  result = load_state_checked(savestate_filename, 0, 0);
   savestate_slot = old_slot;
   return result;
 }
@@ -3221,7 +3213,11 @@ u32 menu(void)
 
     if (!first_load)
     {
-      update_backup_immediately();
+      if (update_backup_immediately() < 0)
+      {
+        error_msg(MSG[MSG_ERR_SAVE_BATTERY], CONFIRMATION_CONT);
+        return;
+      }
       auto_savestate_sleep();
     }
 
@@ -3237,7 +3233,11 @@ u32 menu(void)
 
     if (!first_load)
     {
-      update_backup_immediately();
+      if (update_backup_immediately() < 0)
+      {
+        error_msg(MSG[MSG_ERR_SAVE_BATTERY], CONFIRMATION_CONT);
+        return;
+      }
       /* Auto-save current game to slot 10 before loading new ROM */
       action_savestate_slot(10);
     }
@@ -3281,6 +3281,11 @@ u32 menu(void)
   {
     if (!first_load)
     {
+      if (prepare_game_restart() < 0)
+      {
+        error_msg(MSG[MSG_ERR_RESTART_SAVE], CONFIRMATION_CONT);
+        return;
+      }
       reset_gba();
       reg[CHANGED_PC_STATUS] = 1;
 
@@ -3344,7 +3349,7 @@ u32 menu(void)
       return 0;
 
     get_savestate_filename(savestate_slot, filename_buffer);
-    return load_state(filename_buffer);
+    return load_state_checked(filename_buffer, 1, savestate_slot != 10);
   }
 
   void menu_load_state_file(void)
@@ -3380,7 +3385,7 @@ u32 menu(void)
                 rom_name[sizeof(rom_name) - 1] = '\0';
 
                 /* Parse slot number for same-ROM case */
-                if (strncmp(underscore + 1, "auto.svs", 8) == 0)
+                if (strcasecmp(underscore + 1, "auto.svs") == 0)
                     slot_parsed = 10;
                 else
                     slot_parsed = (u32)atoi(underscore + 1);
@@ -3401,6 +3406,12 @@ u32 menu(void)
                 same_rom = 1;
         }
 
+        if (!same_rom && !check_state_file(filename_buffer, 0))
+        {
+            error_msg(MSG[MSG_ERR_INVALID_STATE], CONFIRMATION_CONT);
+            file_browser_repeat = 1;
+            continue;
+        }
         if (same_rom)
         {
             /* Scenario 3: Same ROM — just load the savestate */
@@ -3409,9 +3420,7 @@ u32 menu(void)
                      MSG[MSG_LOAD_STATE_FILE]);
             if (yesno_dialog(dialog_msg) == 0)
             {
-                /* Auto-save current progress before loading */
-                action_savestate_slot(10);
-                if (load_state_silent(filename_buffer) != 0)
+                if (load_state_checked(filename_buffer, 0, slot_parsed != 10) != 0)
                 {
                     return_value = 1;
                     repeat = 0;
@@ -3445,7 +3454,11 @@ u32 menu(void)
                 if (!first_load)
                 {
                     save_game_config_file();
-                    update_backup_immediately();
+                    if (update_backup_immediately() < 0)
+                    {
+                        error_msg(MSG[MSG_ERR_SWITCH_SAVE], CONFIRMATION_CONT);
+                        return;
+                    }
                     action_savestate_slot(10);
                 }
 
@@ -3500,7 +3513,7 @@ u32 menu(void)
 
                 /* Load the selected savestate */
                 savestate_slot = slot_parsed;
-                if (load_state_silent(filename_buffer) != 0)
+                if (load_state_checked(filename_buffer, 0, 0) != 0)
                 {
                     return_value = 1;
                     repeat = 0;
@@ -4670,6 +4683,11 @@ u32 menu(void)
                     menu_suspend();
                     break;
                   case 18: // Exit TempGBA
+                    if (!first_load && update_backup_immediately() < 0)
+                    {
+                      error_msg(MSG[MSG_ERR_SAVE_BATTERY], CONFIRMATION_CONT);
+                      break;
+                    }
                     if (!first_load)
                       action_savestate_slot(10);
                     quit();
@@ -4688,16 +4706,6 @@ u32 menu(void)
                   default:
                     if (current_option->line_number < 11)
                     {
-                      if (savestate_action == 0 && current_option->line_number < 10)
-                      {
-                        if (savestate_file_exists(current_option->line_number))
-                        {
-                          action_savestate_slot(10);
-                          get_savestate_filename(10, filename_buffer);
-                          get_savestate_info(filename_buffer, NULL, line_buffer);
-                          sprintf(savestate_timestamps[10], "AUTO: %s", line_buffer);
-                        }
-                      }
                       if ((savestate_action != 0 ? menu_save_state() : menu_load_state()) != 0)
                       {
                         return_value = 1;

@@ -4093,7 +4093,7 @@ void init_cpu(void)
 
 void cpu_read_savestate(SceUID savestate_file)
 {
-  CPU_SAVESTATE_BODY(READ);
+  CPU_SAVESTATE_BODY(READ_MEM);
 }
 
 void cpu_write_mem_savestate(SceUID savestate_file)

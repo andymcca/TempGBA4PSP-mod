@@ -238,9 +238,12 @@ void init_gamepak_buffer(void);
 void memory_term(void);
 
 void update_backup(void);
-void update_backup_immediately(void);
+s32 update_backup_immediately(void);
+s32 prepare_game_restart(void);
+int check_state_file(char *name, int same_rom);
 
-extern u8 *write_mem_ptr;
+void write_state_bytes(const void *src, u32 size);
+extern const u8 *read_mem_ptr;
 
 /* Returns 1 if the user confirmed and the operation completed, else 0. */
 u32 load_state(char *savestate_filename);
